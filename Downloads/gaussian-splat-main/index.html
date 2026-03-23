@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SPZ + GLTF Visible Viewer</title>
+  <style>
+    body { margin: 0; overflow: hidden; }
+    canvas { display: block; }
+    #debug {
+      position: absolute; top: 6px; left: 6px; z-index: 999;
+      background: rgba(0, 0, 0, 0.75); color: #0f0; font: 12px monospace;
+      padding: 8px; max-width: 340px; max-height: 220px; overflow-y: auto;
+    }
+  </style>
+</head>
+<body>
+  <div id="debug">init...</div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdnjs.cloudflare.com/ajax/libs/three.js/0.180.0/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
+      "@sparkjsdev/spark": "./spark.module.min.js"
+    }
+  }
+  </script>
+
+  <script type="module">
+    import * as THREE from "three";
+    import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+    import { SparkRenderer, SplatMesh, SparkControls, utils } from "@sparkjsdev/spark";
+
+    const debugDiv = document.getElementById("debug");
+    const logs = [];
+    const log = (msg) => { logs.push(msg); debugDiv.innerHTML = logs.join("<br>"); debugDiv.scrollTop = debugDiv.scrollHeight; };
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.01, 1000);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(window.devicePixelRatio);
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setClearColor(0x000000);
+    renderer.outputEncoding = THREE.sRGBEncoding;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.0;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    document.body.appendChild(renderer.domElement);
+
+    const ambient = new THREE.AmbientLight(0xffffff, 1.0);
+    scene.add(ambient);
+    const hemi = new THREE.HemisphereLight(0xffffff, 0x222222, 0.8);
+    hemi.position.set(0, 1, 0);
+    scene.add(hemi);
+    const dir = new THREE.DirectionalLight(0xffffff, 1.3);
+    dir.position.set(2, 8, 2);
+    dir.castShadow = true;
+    scene.add(dir);
+    const dir2 = new THREE.DirectionalLight(0xffffff, 0.6);
+    dir2.position.set(-2, 4, -2);
+    scene.add(dir2);
+
+    const localFrame = new THREE.Group();
+    scene.add(localFrame);
+    localFrame.add(camera);
+
+    const spark = new SparkRenderer({ renderer, maxStdDev: Math.sqrt(5) });
+    scene.add(spark);
+
+    let controls = null;
+    try {
+      controls = new SparkControls({ canvas: renderer.domElement });
+      controls.pointerControls.reverseRotate = utils.isMobile();
+      controls.pointerControls.rotateSpeed *= 2.0;
+      controls.pointerControls.slideSpeed *= 0.75;
+      log("✓ controls initialized");
+    } catch (e) {
+      log("✗ controls init failed: " + e.message);
+    }
+
+    function makeSafeMaterial(oldMaterial) {
+      const safe = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        metalness: 0.1,
+        roughness: 0.7,
+        side: THREE.DoubleSide,
+        transparent: false,
+        opacity: 1.0,
+      });
+      if (oldMaterial && oldMaterial.map) {
+        safe.map = oldMaterial.map;
+        safe.map.encoding = THREE.sRGBEncoding;
+      }
+      return safe;
+    }
+
+    const splatMesh = new SplatMesh({ url: "./assets/splats/eerie-haunted-escape-room.spz", lod: true });
+    splatMesh.onLoadComplete = () => log("✓ SPZ loaded");
+    splatMesh.addEventListener("error", (e) => log("✗ SPZ error: " + e.message));
+    splatMesh.position.set(0, 0, 0);
+    splatMesh.rotation.set(Math.PI, 0, 0);
+    splatMesh.scale.set(1, 1, 1);
+    scene.add(splatMesh);
+
+    async function loadModel(path, pos, scl) {
+      const loader = new GLTFLoader();
+      const gltf = await loader.loadAsync(path);
+      const model = gltf.scene || gltf;
+      model.position.set(pos[0], pos[1], pos[2]);
+      model.scale.set(scl[0], scl[1], scl[2]);
+
+      model.traverse((child) => {
+        if (!child.isMesh) return;
+        child.material = makeSafeMaterial(child.material);
+        child.material.needsUpdate = true;
+        child.castShadow = true;
+        child.receiveShadow = true;
+        if (child.geometry && !child.geometry.attributes.normal) {
+          child.geometry.computeVertexNormals();
+        }
+      });
+
+      scene.add(model);
+      log("✓ glTF loaded: " + path);
+    }
+
+    await Promise.all([
+      loadModel("./assets/models/key.glb", [0.28, -0.52, -1], [0.04, 0.04, 0.04]),
+      loadModel("./assets/models/candle.glb", [-1.95, 0, -2.85], [0.15, 0.15, 0.15]),
+      loadModel("./assets/models/box.glb", [0.00, -0.88, 0.00], [0.35, 0.35, 0.35]),
+      loadModel("./assets/models/mirror.glb", [1.15, -0.5, -2.9], [0.75, 0.75, 0.75]),
+    ]).catch((e) => log("✗ glTF error: " + e.message));
+
+    // Set up spatial audio
+    const listener = new THREE.AudioListener();
+    camera.add(listener);
+    log("✓ AudioListener added to camera");
+
+    const audioLoader = new THREE.AudioLoader();
+    const positionalAudio = new THREE.PositionalAudio(listener);
+    
+    // Load creaking sound - place near the box for eerie effect
+    audioLoader.load('./assets/audio/creaking.wav', (audioBuffer) => {
+      positionalAudio.setBuffer(audioBuffer);
+      positionalAudio.setRefDistance(0.5);  // Closer = louder
+      positionalAudio.setMaxDistance(100);  // Extend range
+      positionalAudio.setVolume(3);  // Maximize volume (3x)
+      positionalAudio.loop = true;
+      positionalAudio.play();
+      log("✓ Creaking audio loaded and playing at MAX volume");
+    }, undefined, (error) => {
+      log("⚠ Audio load failed: " + error.message);
+    });
+
+    positionalAudio.position.set(0, -0.5, 0);
+    scene.add(positionalAudio);
+
+    camera.position.set(0, 0, 3);
+    camera.lookAt(0, 0, -2);
+
+    window.addEventListener("resize", () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    function animate() {
+      requestAnimationFrame(animate);
+      if (controls) controls.update(localFrame, camera);
+      renderer.render(scene, camera);
+    }
+
+    animate();
+    log("✓ running");
+  </script>
+</body>
+</html>
